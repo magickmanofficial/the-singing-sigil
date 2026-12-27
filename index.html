@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'none'; form-action 'none'; base-uri 'self'">
+  <meta name="referrer" content="no-referrer">
+  <title>The Singing Sigil — Sovereign Magick Shop</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="app-shell">
+    <section class="left-col">
+      <div>
+        <h1 class="title">The Singing Sigil</h1>
+        <p class="subtitle">Write what you want. The machine makes it a seal you can hum.</p>
+      </div>
+
+      <div id="slip-card" class="slip-card">
+        <label class="slip-label" for="intention-input">Your intention</label>
+        <input id="intention-input" class="slip-input" type="text" value="I found a high paying job" autocomplete="off" spellcheck="false" maxlength="120">
+        <div class="slip-actions">
+          <button id="make-btn" class="btn btn-paper" type="button">Make the sigil</button>
+          <button id="burn-btn" class="btn btn-burn" type="button" title="Press and hold to burn your words from memory">
+            <span id="burn-fill" class="burn-fill"></span>
+            <span>Hold to Burn</span>
+          </button>
+        </div>
+      </div>
+
+      <p class="privacy-note">Your words stay on this page. Nothing is saved or sent.</p>
+      <p id="status-msg" class="status-msg" aria-live="polite">Drag the brass crank or press Play to hear the example seal.</p>
+
+      <div class="controls-bar">
+        <div class="ctrl-row">
+          <span class="ctrl-label">Play</span>
+          <button id="step-back-btn" class="btn" type="button" aria-label="Step backward">&larr;</button>
+          <button id="play-btn" class="btn" type="button">Play</button>
+          <button id="step-fwd-btn" class="btn" type="button" aria-label="Step forward">&rarr;</button>
+        </div>
+
+        <div class="ctrl-row">
+          <span class="ctrl-label">Tuning</span>
+          <div class="tuning-pills" role="group" aria-label="Music box tuning">
+            <button type="button" class="active" data-tuning="major">Major</button>
+            <button type="button" data-tuning="dorian">Dorian</button>
+            <button type="button" data-tuning="phrygian">Phrygian</button>
+          </div>
+        </div>
+
+        <div class="ctrl-row">
+          <span class="ctrl-label">Tempo</span>
+          <div class="tempo-wrap">
+            <input id="tempo-slider" type="range" min="60" max="180" value="112" aria-label="Tempo in BPM">
+            <span id="tempo-val" class="tempo-val">112 BPM</span>
+          </div>
+        </div>
+
+        <div class="keepsake-row">
+          <button id="png-btn" class="btn" type="button">Save Seal PNG</button>
+          <button id="wav-btn" class="btn" type="button">Save Song WAV</button>
+          <button id="print-btn" class="btn" type="button">Print Card</button>
+        </div>
+      </div>
+
+      <button id="drawer-btn" class="link-btn" type="button">How the machine works</button>
+
+      <footer class="quiet-footer">
+        Made by M4gickMan. For printable working sheets, correspondence maps, and the full 13-chapter grimoire, see the
+        <a href="https://sovereignmagickshop.etsy.com" target="_blank" rel="noopener">Complete Sigil Magick Creation Toolkit at Sovereign Magick Shop</a>.
+      </footer>
+    </section>
+
+    <section class="stage-wrap">
+      <div id="machine-frame" class="machine-frame">
+        <canvas id="machine-canvas" width="1080" height="760" aria-label="The Singing Sigil mechanical music box"></canvas>
+      </div>
+    </section>
+  </main>
+
+  <div id="drawer-backdrop" class="drawer-backdrop"></div>
+  <aside id="drawer" class="drawer" aria-hidden="true">
+    <div class="drawer-head">
+      <h2>How the machine works</h2>
+      <button id="drawer-close" class="btn" type="button">Close</button>
+    </div>
+    <ol class="rules-list">
+      <li>1. In one common method of sigil making, vowels (A, E, I, O, U) are crossed out, then repeated letters. Y counts as a consonant. Practitioners differ, and some keep vowels.</li>
+      <li>2. The 21 consonants are numbered B = 1 to Z = 21. The comb has 15 teeth, so T, V, W, X, Y, and Z share the pins of B, C, D, F, G, and H.</li>
+      <li>3. The comb runs two octaves, C4 to C6. Dorian lowers E and B. Phrygian lowers D, E, A, and B. The holes and seal never change, only the sound.</li>
+      <li>4. Each letter is one step. The strip winds twice round the ring so the lines cross. Low notes sit near the centre, high notes near the rim. With an even count of letters, the last step is a rest.</li>
+      <li>5. The seal is one open line in letter order. It begins at a small circle and ends at a crossbar.</li>
+    </ol>
+
+    <div id="reduced-wrap">
+      <h3 class="drawer-sub">Your words, reduced</h3>
+      <div id="reduced-box" class="reduced-line"></div>
+    </div>
+
+    <h3 class="drawer-sub">Letter to note</h3>
+    <table class="note-table">
+      <thead>
+        <tr><th>Step</th><th>Letter</th><th>Number</th><th>Pin</th><th>Note</th></tr>
+      </thead>
+      <tbody id="note-table-body"></tbody>
+    </table>
+  </aside>
+
+  <section id="print-card">
+    <h2>The Singing Sigil — Keepsake Card</h2>
+    <p id="print-meta" class="meta"></p>
+    <img id="print-img" alt="Sigil seal">
+    <p id="print-notes" class="notes-line"></p>
+    <p class="disclaimer">Keepsake card from The Singing Sigil (M4gickMan · sovereignmagickshop.etsy.com). Printable keepsake only; strip spacing may not fit a physical music box.</p>
+  </section>
+
+  <script src="core.js"></script>
+  <script src="audio.js"></script>
+  <script src="machine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
