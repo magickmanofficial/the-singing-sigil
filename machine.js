@@ -1,767 +1,671 @@
-/* The Singing Sigil — High-DPI 2D Canvas Mechanical Music Box Renderer.
-   Solves all mechanical & visual specs:
-   - Vertical 15-lane cream punched strip aligned directly over 15 exposed blued-steel comb teeth.
-   - 21-consonant brass wheel with unbroken candle-lit sigil (start circle -> crossbar end).
-   - Engraved plaque below wheel (never overlapping the seal).
-   - Arched candle niche cleanly inside the brass plate on both desktop and phone.
-   - Large tactile draggable crank mounted on the roller axle with meshing gears (no dotted guide circle). */
-(function (global) {
+/* Draws the whole machine on one transparent canvas. Two cases share the same parts:
+   wide (candle niche over the crank, in a bay on the right) and tall (both under the comb, for phones).
+   The page behind supplies the table and the far candlelight. */
+(function () {
   'use strict';
-
-  var Core = global.SingingSigilCore;
-
-  function createMachine(canvas, callbacks) {
-    var ctx = canvas.getContext('2d');
-    var cb = callbacks || {};
-
-    var state = {
-      data: Core.reduceIntention('I found a high paying job'),
-      geom: [],
-      tuning: 'major',
-      isExample: true,
-      burned: false,
-      playing: false,
-      bpm: 112,
-      // Continuous step position (0 .. ringSteps), wraps smoothly
-      pos: 0,
-      lastStepIndex: -1,
-      activeStep: -1,
-      activeTimer: 0,
-      crankAngle: 0,
-      toothFlex: new Float32Array(15),
-      punchProgress: 1, // 0..1 animation when making a new sigil
-      burnFlash: 0,
-      time: 0,
-      dragging: false,
-      lastDragAngle: 0,
-      layout: null
-    };
-
-    function recomputeGeometry() {
-      state.geom = Core.ringGeometry(state.data.steps, state.data.ringSteps);
+  var G = SS.G, TAU = Math.PI * 2;
+  var SERIF = '"Instrument Serif", Georgia, serif';
+  var SANS = '"Plus Jakarta Sans", "Segoe UI", sans-serif';
+  var RM = (G.rIn + G.rOut) / 2;
+  var FLAT = 880;
+  var TRACK_Y = 838, SQUASH = 0.5;          // the flat strip lies foreshortened in its track
+  var PIN_R = 200, LABEL_R = 158, LETTER_R = 309;
+  var WHEEL_R = 345, REST = { s: 318 / WHEEL_R, cy: G.cy }; // at rest the wheel stops well short of the strip
+  var TIP_Y = 900, BASE_Y = 1108;           // comb: tine tips tuck under the strip's front rail
+  var LAYOUTS = {
+    wide: {
+      wide: true, W: 1320, H: 1200, LIGHT: { x: 1146, y: 250 },
+      niche: { x: 1036, y: 72, w: 220, h: 484 }, candle: 1.55, spill: { x: 520, y: 640 },
+      CRANK: { x: 1146, y: 790, r: 92, arm: 106, knob: 36 },
+      gears: [[1085, 1010, 44], [1170, 1042, 36]],
+      // the drive to the strip goes round the outside of the comb
+      rods: [[1146, 790, 1170, 1042], [958, TRACK_Y, 1000, TRACK_Y], [1000, TRACK_Y, 1000, 970], [1000, 970, 1085, 1010]]
+    },
+    tall: {
+      wide: false, W: 1000, H: 1440, LIGHT: { x: 160, y: 1196 },
+      niche: { x: 52, y: 1146, w: 216, h: 228 }, candle: 0.9, spill: { x: 540, y: 620 },
+      CRANK: { x: 500, y: 1256, r: 70, arm: 80, knob: 32 },
+      gears: [[768, 1256, 40], [840, 1300, 32]],
+      rods: [[500, 1256, 768, 1256]]
     }
-    recomputeGeometry();
+  };
+  var lay = LAYOUTS.wide, LIGHT = lay.LIGHT, CRANK = lay.CRANK;
 
-    function isPhone() {
-      return window.innerWidth <= 640;
+  function setLayout(wide) {
+    lay = wide ? LAYOUTS.wide : LAYOUTS.tall;
+    LIGHT = lay.LIGHT; CRANK = lay.CRANK;
+    var d = SS.draw;
+    d.W = lay.W; d.H = lay.H; d.LIGHT = LIGHT; d.CRANK = CRANK;
+  }
+
+  function clamp(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function out(t) { return 1 - Math.pow(1 - clamp(t), 3); }
+  function inout(t) { t = clamp(t); return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
+  // a size in canvas units that is never smaller than px on screen
+  function legible(units, px) { return Math.max(units, px / (SS.draw.unit || 1)); }
+  // where a shadow d long falls: straight away from the flame
+  function away(x, y, d) {
+    var dx = x - LIGHT.x, dy = y - LIGHT.y, l = Math.hypot(dx, dy) || 1;
+    return { x: dx / l * d, y: dy / l * d };
+  }
+
+  function disc(c, x, y, r, fill) { c.beginPath(); c.arc(x, y, r, 0, TAU); c.fillStyle = fill; c.fill(); }
+  function ring(c, x, y, r, stroke, width) { c.beginPath(); c.arc(x, y, r, 0, TAU); c.strokeStyle = stroke; c.lineWidth = width; c.stroke(); }
+  function oval(c, x, y, rx, ry, fill) { c.beginPath(); c.ellipse(x, y, rx, ry, 0, 0, TAU); c.fillStyle = fill; c.fill(); }
+  function path(c, pts) { c.beginPath(); pts.forEach(function (p, i) { if (i) c.lineTo(p.x, p.y); else c.moveTo(p.x, p.y); }); }
+  function box(c, x, y, w, h, r, fill) {
+    c.beginPath();
+    c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+    if (fill) { c.fillStyle = fill; c.fill(); }
+  }
+  function across(c, x0, x1, stops) {
+    var g = c.createLinearGradient(x0, 0, x1, 0);
+    stops.forEach(function (s, i) { g.addColorStop(i / (stops.length - 1), s); });
+    return g;
+  }
+  function down(c, y0, y1, stops) {
+    var g = c.createLinearGradient(0, y0, 0, y1);
+    stops.forEach(function (s, i) { g.addColorStop(i / (stops.length - 1), s); });
+    return g;
+  }
+
+  // the bright side of every brass part faces the flame; a negative r makes a dished face
+  function brass(c, x, y, r, f) {
+    var u = away(x, y, r);
+    var g = c.createLinearGradient(x - u.x, y - u.y, x + u.x, y + u.y);
+    g.addColorStop(0, '#f1d593');
+    g.addColorStop(clamp(0.3 + (f - 1) * 0.5), '#b08d4c');
+    g.addColorStop(0.68, '#6b5128');
+    g.addColorStop(1, '#a5834a');
+    return g;
+  }
+
+  /* ---------- the case: lacquered bed, strip track, comb, gear train, candle niche, crank bay ---------- */
+  function screw(c, x, y, f) {
+    var s = away(x, y, 4);
+    disc(c, x + s.x, y + s.y, 9, 'rgba(0,0,0,.6)');
+    disc(c, x, y, 9, brass(c, x, y, 9, f));
+    c.strokeStyle = '#3a2a14'; c.lineWidth = 2.5; path(c, [{ x: x - 5, y: y + 4 }, { x: x + 5, y: y - 4 }]); c.stroke();
+  }
+
+  function gear(c, x, y, r, angle, f) {
+    var teeth = Math.round(r / 3.2), i, a, rr, s = away(x, y, 11);
+    function cog(dx, dy, fill) {
+      c.beginPath();
+      for (i = 0; i <= teeth * 4; i++) {
+        a = angle + i / (teeth * 4) * TAU; rr = (i % 4 < 2) ? r + 5 : r - 4;
+        if (i) c.lineTo(x + dx + rr * Math.cos(a), y + dy + rr * Math.sin(a));
+        else c.moveTo(x + dx + rr * Math.cos(a), y + dy + rr * Math.sin(a));
+      }
+      c.fillStyle = fill; c.fill();
     }
-
-    function computeLayout() {
-      var phone = isPhone();
-      var W = phone ? 760 : 1080;
-      var H = phone ? 1120 : 760;
-      if (canvas.width !== W || canvas.height !== H) {
-        canvas.width = W;
-        canvas.height = H;
-      }
-
-      if (phone) {
-        // Phone: brass plate with generous margins; candle & crank cleanly inside plate; crank >= 140px
-        var plate = { x: 24, y: 24, w: W - 48, h: H - 48 };
-        return {
-          phone: true, W: W, H: H, plate: plate,
-          wheel: { cx: W * 0.5, cy: 258, r: 196 },
-          plaque: { cx: W * 0.5, y: 472 },
-          strip: { x: 64, y: 506, w: W - 128, h: 174 },
-          comb: { x: 64, y: 680, w: W - 128, h: 132 },
-          candle: { x: 76, y: 842, w: 158, h: 214 },
-          crank: { cx: W * 0.64, cy: 950, r: 92 }
-        };
-      }
-
-      // Desktop (1080 x 760)
-      var p = { x: 26, y: 26, w: W - 52, h: H - 52 };
-      return {
-        phone: false, W: W, H: H, plate: p,
-        wheel: { cx: 390, cy: 248, r: 186 },
-        plaque: { cx: 390, y: 454 },
-        strip: { x: 72, y: 486, w: 636, h: 112 },
-        comb: { x: 72, y: 598, w: 636, h: 108 },
-        candle: { x: 774, y: 74, w: 222, h: 280 },
-        crank: { cx: 885, cy: 526, r: 98 }
-      };
+    cog(s.x, s.y, 'rgba(0,0,0,.55)');
+    cog(0, 5, '#4a3719');
+    cog(0, 0, brass(c, x, y, r, f));
+    disc(c, x, y, r * 0.62, '#5d4623');
+    c.strokeStyle = brass(c, x, y, r, f); c.lineWidth = r * 0.16;
+    for (i = 0; i < 4; i++) {
+      a = angle + i * TAU / 4;
+      path(c, [{ x: x, y: y }, { x: x + r * 0.66 * Math.cos(a), y: y + r * 0.66 * Math.sin(a) }]); c.stroke();
     }
+    disc(c, x, y, r * 0.24, brass(c, x, y, r * 0.24, f));
+    disc(c, x, y, r * 0.08, '#22160a');
+  }
 
-    function drawRoundRect(x, y, w, h, r) {
-      ctx.beginPath();
-      ctx.moveTo(x + r, y);
-      ctx.arcTo(x + w, y, x + w, y + h, r);
-      ctx.arcTo(x + w, y + h, x, y + h, r);
-      ctx.arcTo(x, y + h, x, y, r);
-      ctx.arcTo(x, y, x + w, y, r);
-      ctx.closePath();
+  function rod(c, x0, y0, x1, y1, f) {
+    var s = away(x0, y0, 9);
+    c.lineCap = 'round';
+    c.strokeStyle = 'rgba(0,0,0,.55)'; c.lineWidth = 16; path(c, [{ x: x0 + s.x, y: y0 + s.y }, { x: x1 + s.x, y: y1 + s.y }]); c.stroke();
+    c.strokeStyle = '#6b5128'; c.lineWidth = 15; path(c, [{ x: x0, y: y0 }, { x: x1, y: y1 }]); c.stroke();
+    c.strokeStyle = '#d6b574'; c.lineWidth = 5; path(c, [{ x: x0, y: y0 - 2 }, { x: x1, y: y1 - 2 }]); c.stroke();
+  }
+
+  function roller(c, x, turn) {
+    var top = TRACK_Y - 66, h = 132, s = away(x, TRACK_Y, 9);
+    box(c, x - 18 + s.x, top + s.y, 36, h, 14, 'rgba(0,0,0,.5)');
+    box(c, x - 18, top, 36, h, 12, across(c, x - 18, x + 18, ['#4a3719', '#ecd08e', '#8a6c36', '#3f2e15']));
+    c.strokeStyle = 'rgba(40,26,10,.6)'; c.lineWidth = 3;
+    var off = ((turn * 30) % 20 + 20) % 20;
+    for (var y = top + 6 + off; y < top + h - 4; y += 20) { path(c, [{ x: x - 16, y: y }, { x: x + 16, y: y }]); c.stroke(); }
+    oval(c, x, top, 18, 7, '#e8c77a');
+    disc(c, x, top, 3.5, '#22160a');
+  }
+
+  // the waiting strip, already punched with the example song
+  function sampleStrip(c, pins) {
+    var i;
+    box(c, 60, TRACK_Y - 53, 880, 106, 2, across(c, 60, 940, ['#d9c8a2', '#c3af86', '#a8936c']));
+    c.strokeStyle = 'rgba(80,56,28,.5)'; c.lineWidth = 1.5;
+    for (i = 0; i < 15; i += 2) {
+      var y = TRACK_Y + (7 - i) * 12 * SQUASH;
+      path(c, [{ x: 66, y: y }, { x: 934, y: y }]); c.stroke();
     }
+    if (!pins) return;
+    var n = SS.stepsFor(pins.length);
+    pins.forEach(function (pin, k) {
+      var h = flatHole(k, pin, n);
+      oval(c, h.x, h.y, 11, 7, 'rgba(32,18,8,.72)');
+    });
+  }
 
-    function drawGear(cx, cy, outerR, teeth, angle, fill) {
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(angle);
-      ctx.beginPath();
-      var innerR = outerR - 8;
-      for (var i = 0; i < teeth * 2; i++) {
-        var a = (i / (teeth * 2)) * Math.PI * 2;
-        var rad = i % 2 === 0 ? outerR : innerR;
-        if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
-        else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
-      }
-      ctx.closePath();
-      ctx.fillStyle = fill;
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(232,199,122,0.55)';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
+  // the candle's recess: an arched niche cut into the case, lit from inside, with a brass frame and sill
+  function arch(c, x, y, w, h) {
+    c.beginPath();
+    c.moveTo(x, y + h); c.lineTo(x, y + w / 2);
+    c.arc(x + w / 2, y + w / 2, w / 2, Math.PI, TAU);
+    c.lineTo(x + w, y + h); c.closePath();
+  }
+  function niche(c, f) {
+    var n = lay.niche, x = n.x, y = n.y, w = n.w, h = n.h, cx = x + w / 2;
+    var fy = LIGHT.y + 20;
+    c.save();
+    arch(c, x, y, w, h); c.fillStyle = '#060302'; c.fill();
+    c.clip();
+    var g = c.createRadialGradient(cx, fy, 6, cx, fy + 30, Math.max(w, h * 0.62));
+    g.addColorStop(0, 'rgba(255,170,76,' + 0.62 * f + ')');
+    g.addColorStop(0.45, 'rgba(170,86,30,' + 0.3 * f + ')');
+    g.addColorStop(1, 'rgba(60,26,10,0)');
+    c.fillStyle = g; c.fillRect(x, y, w, h);
+    // floor of the niche
+    var floorY = y + h - 30 * lay.candle;
+    c.fillStyle = down(c, floorY - 20, y + h, ['#3b2110', '#140a05']);
+    c.fillRect(x, floorY - 8, w, y + h - floorY + 8);
+    oval(c, cx, floorY, w * 0.46, 24 * lay.candle, 'rgba(255,164,70,' + 0.34 * f + ')');
+    // depth: the walls fall into shadow towards their front edges
+    [[54, 0.34], [32, 0.45], [14, 0.6]].forEach(function (s) {
+      arch(c, x, y, w, h); c.strokeStyle = 'rgba(0,0,0,' + s[1] + ')'; c.lineWidth = s[0]; c.stroke();
+    });
+    c.restore();
+    arch(c, x - 5, y - 5, w + 10, h + 5); c.strokeStyle = brass(c, cx, y + h / 2, -h / 2, f); c.lineWidth = 11; c.stroke();
+    arch(c, x - 16, y - 16, w + 32, h + 16); c.strokeStyle = 'rgba(232,199,122,.4)'; c.lineWidth = 1.5; c.stroke();
+    box(c, x - 18, y + h - 2, w + 36, 16, 4, down(c, y + h - 2, y + h + 14, ['#f1d593', '#4a3719']));
+  }
 
-      ctx.beginPath();
-      ctx.arc(0, 0, outerR * 0.34, 0, Math.PI * 2);
-      ctx.fillStyle = '#140f0c';
-      ctx.fill();
-      ctx.restore();
-    }
+  // sample: pins of the strip waiting in the track, or null once there is a real one
+  function bed(c, f, angle, sample, flex, mode, time) {
+    var i, W = lay.W, H = lay.H, bottom = H - 58;
+    // contact shadow on the table, fading out before the canvas edge
+    for (i = 0; i < 7; i++) box(c, 22 - i * 2.4, 36 + i * 3, W - 44 + i * 4.8, H - 68 + i * 2, 34 + i * 3, 'rgba(0,0,0,.13)');
+    // front face, then lacquered top
+    box(c, 22, 52, W - 44, H - 82, 30, down(c, H - 90, H - 30, ['#3a2113', '#120905']));
+    var g = c.createLinearGradient(0, 22, W * 0.7, bottom);
+    g.addColorStop(0, '#24160e'); g.addColorStop(0.45, '#190f0a'); g.addColorStop(1, '#0e0806');
+    box(c, 22, 22, W - 44, bottom - 22, 30, g);
+    c.strokeStyle = 'rgba(241,213,147,.75)'; c.lineWidth = 2.5; box(c, 23, 23, W - 46, bottom - 24, 29); c.stroke();
+    c.strokeStyle = 'rgba(176,141,76,.45)'; c.lineWidth = 1.5; box(c, 36, 36, W - 72, bottom - 50, 18); c.stroke();
+    screw(c, W - 46, 48, f); screw(c, 46, bottom - 20, f); screw(c, W - 46, bottom - 20, f); screw(c, 46, 48, f);
+    c.strokeStyle = 'rgba(176,141,76,.7)'; c.lineWidth = 3; path(c, [{ x: 40, y: H - 44 }, { x: W - 40, y: H - 44 }]); c.stroke();
 
-    function triggerStep(idx) {
-      if (idx < 0 || idx >= state.data.steps.length) return;
-      var s = state.data.steps[idx];
-      var note = Core.noteForPin(s.pin, state.tuning);
-      state.activeStep = idx;
-      state.activeTimer = 0.55;
-      state.toothFlex[s.pin - 1] = 1.0;
-      if (cb.onNote) cb.onNote(s, note);
-    }
+    niche(c, f);
 
-    function advancePos(deltaSteps) {
-      var N = Math.max(1, state.data.ringSteps);
-      var prevFloor = Math.floor(state.pos);
-      state.pos = ((state.pos + deltaSteps) % N + N) % N;
-      state.crankAngle += deltaSteps * 0.78;
-      var currFloor = Math.floor(state.pos);
-      if (currFloor !== prevFloor) {
-        if (currFloor < state.data.steps.length) {
-          triggerStep(currFloor);
-        } else {
-          // Rest step on even letter counts
-          state.activeStep = -1;
-        }
-      }
-    }
+    // the crank's bay: an engraved circle marks the full sweep of the handle
+    var reach = CRANK.arm + CRANK.knob;
+    c.save(); c.setLineDash([3, 11]);
+    ring(c, CRANK.x, CRANK.y, reach, 'rgba(232,199,122,.45)', 2);
+    c.restore();
 
-    function render(dt) {
-      state.time += dt;
-      if (state.punchProgress < 1) {
-        state.punchProgress = Math.min(1, state.punchProgress + dt * 1.15);
-      }
-      if (state.activeTimer > 0) state.activeTimer = Math.max(0, state.activeTimer - dt);
-      if (state.burnFlash > 0) state.burnFlash = Math.max(0, state.burnFlash - dt * 1.2);
-      for (var ti = 0; ti < 15; ti++) {
-        if (state.toothFlex[ti] > 0) state.toothFlex[ti] = Math.max(0, state.toothFlex[ti] - dt * 3.8);
-      }
-      if (state.playing && !state.dragging && state.data.valid) {
-        var stepsPerSec = state.bpm / 60;
-        advancePos(dt * stepsPerSec);
-      }
-
-      var L = computeLayout();
-      state.layout = L;
-      var flicker = 0.94 + 0.06 * Math.sin(state.time * 9.3) * Math.cos(state.time * 5.7);
-
-      // 1. Black lacquer table background
-      ctx.fillStyle = '#0B0807';
-      ctx.fillRect(0, 0, L.W, L.H);
-
-      // 2. Main brass-trimmed lacquer plate
-      drawRoundRect(L.plate.x, L.plate.y, L.plate.w, L.plate.h, 14);
-      var plateGrad = ctx.createLinearGradient(L.plate.x, L.plate.y, L.plate.x + L.plate.w, L.plate.y + L.plate.h);
-      plateGrad.addColorStop(0, '#261a11');
-      plateGrad.addColorStop(0.55, '#19110c');
-      plateGrad.addColorStop(1, '#110b08');
-      ctx.fillStyle = plateGrad;
-      ctx.fill();
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = '#B08D4C';
-      ctx.stroke();
-
-      // Inner hairline bevel & corner brass rivets
-      drawRoundRect(L.plate.x + 10, L.plate.y + 10, L.plate.w - 20, L.plate.h - 20, 9);
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = 'rgba(232,199,122,0.28)';
-      ctx.stroke();
-
-      var rivets = [
-        [L.plate.x + 22, L.plate.y + 22],
-        [L.plate.x + L.plate.w - 22, L.plate.y + 22],
-        [L.plate.x + 22, L.plate.y + L.plate.h - 22],
-        [L.plate.x + L.plate.w - 22, L.plate.y + L.plate.h - 22]
-      ];
-      rivets.forEach(function (rv) {
-        ctx.beginPath();
-        ctx.arc(rv[0], rv[1], 5, 0, Math.PI * 2);
-        ctx.fillStyle = '#C6A15B';
-        ctx.fill();
-      });
-
-      // Candlelight ambient spill across the plate
-      var flameX = L.candle.x + L.candle.w * 0.5;
-      var flameY = L.candle.y + L.candle.h * 0.38;
-      var glow = ctx.createRadialGradient(flameX, flameY, 10, flameX, flameY, 460 * flicker);
-      glow.addColorStop(0, 'rgba(244, 178, 86, 0.22)');
-      glow.addColorStop(0.45, 'rgba(224, 102, 44, 0.08)');
-      glow.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(L.plate.x, L.plate.y, L.plate.w, L.plate.h);
-
-      // 3. Arched Candle Niche (cleanly contained inside plate on both desktop & phone)
-      drawCandleNiche(L.candle, flicker);
-
-      // 4. Brass Consonant Wheel & Light-Cast Sigil Ring
-      drawWheelAndSigil(L.wheel, L.plaque, flicker);
-
-      // 5. Vertical 15-Lane Cream Punched Paper Strip feeding down to the Exposed Blued-Steel Comb
-      drawStripAndComb(L.strip, L.comb);
-
-      // 6. Tactile Brass Crank & Meshing Gears mounted on roller axle (no dotted guide circle)
-      drawCrankAssembly(L.crank, L.strip);
-
-      // Burn ember flash overlay
-      if (state.burnFlash > 0) {
-        ctx.fillStyle = 'rgba(224, 102, 44, ' + (state.burnFlash * 0.22) + ')';
-        ctx.fillRect(L.plate.x, L.plate.y, L.plate.w, L.plate.h);
-      }
-    }
-
-    function drawCandleNiche(box, flicker) {
-      var cx = box.x + box.w / 2;
-      var r = box.w / 2;
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(cx, box.y + r, r, Math.PI, 0, false);
-      ctx.lineTo(box.x + box.w, box.y + box.h);
-      ctx.lineTo(box.x, box.y + box.h);
-      ctx.closePath();
-      var ng = ctx.createRadialGradient(cx, box.y + box.h * 0.4, 8, cx, box.y + box.h * 0.5, box.h * 0.7);
-      ng.addColorStop(0, 'rgba(245, 190, 100, 0.38)');
-      ng.addColorStop(0.55, '#2b1b0f');
-      ng.addColorStop(1, '#120b07');
-      ctx.fillStyle = ng;
-      ctx.fill();
-      ctx.lineWidth = 2.2;
-      ctx.strokeStyle = '#B08D4C';
-      ctx.stroke();
-
-      // Brass candle saucer
-      ctx.fillStyle = '#B08D4C';
-      ctx.fillRect(cx - box.w * 0.28, box.y + box.h - 24, box.w * 0.56, 8);
-
-      // Cream wax body
-      var cw = box.w * 0.26;
-      var ch = box.h * 0.38;
-      var cy = box.y + box.h - 24 - ch;
-      var wax = ctx.createLinearGradient(cx - cw / 2, cy, cx + cw / 2, cy);
-      wax.addColorStop(0, '#d8c59e');
-      wax.addColorStop(0.45, '#f6ebd2');
-      wax.addColorStop(1, '#b8a27a');
-      drawRoundRect(cx - cw / 2, cy, cw, ch, 5);
-      ctx.fillStyle = wax;
-      ctx.fill();
-
-      // Wick & animated flame
-      ctx.strokeStyle = '#2a1e14';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(cx, cy - 10);
-      ctx.stroke();
-
-      var sway = Math.sin(state.time * 7.1) * 2.5;
-      var fh = 38 * flicker;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy - 8);
-      ctx.quadraticCurveTo(cx - 14, cy - 8 - fh * 0.45, cx + sway, cy - 8 - fh);
-      ctx.quadraticCurveTo(cx + 14, cy - 8 - fh * 0.45, cx, cy - 8);
-      var fg = ctx.createRadialGradient(cx, cy - 16, 2, cx, cy - 22, fh);
-      fg.addColorStop(0, '#fffbe6');
-      fg.addColorStop(0.4, '#ffcb57');
-      fg.addColorStop(1, 'rgba(224, 102, 44, 0.05)');
-      ctx.fillStyle = fg;
-      ctx.fill();
-      ctx.restore();
-    }
-
-    function drawWheelAndSigil(w, plaque, flicker) {
-      var cx = w.cx, cy = w.cy, R = w.r;
-      ctx.save();
-
-      // Outer aged-brass bezel
-      var bg = ctx.createRadialGradient(cx - R * 0.25, cy - R * 0.25, R * 0.1, cx, cy, R);
-      bg.addColorStop(0, '#e2be74');
-      bg.addColorStop(0.75, '#9d793b');
-      bg.addColorStop(1, '#5e451e');
-      ctx.beginPath();
-      ctx.arc(cx, cy, R, 0, Math.PI * 2);
-      ctx.fillStyle = bg;
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = '#f0d594';
-      ctx.stroke();
-
-      // 21 consonants engraved around rim
-      var ringR = R * 0.86;
-      ctx.font = '600 15px Georgia, serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      var letters = Core.CONSONANTS;
-      for (var i = 0; i < letters.length; i++) {
-        var a = (i / letters.length) * Math.PI * 2 - Math.PI / 2;
-        var lx = cx + Math.cos(a) * ringR;
-        var ly = cy + Math.sin(a) * ringR;
-        ctx.fillStyle = '#24180d';
-        ctx.fillText(letters[i], lx, ly);
-      }
-
-      // Inner recessed black-lacquer sigil well
-      var innerR = R * 0.74;
-      ctx.beginPath();
-      ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
-      var well = ctx.createRadialGradient(cx, cy, 4, cx, cy, innerR);
-      well.addColorStop(0, 'rgba(232, 199, 122, ' + (0.14 * flicker) + ')');
-      well.addColorStop(0.6, '#140f0c');
-      well.addColorStop(1, '#090706');
-      ctx.fillStyle = well;
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = '#7d5e2b';
-      ctx.stroke();
-
-      // Subtle concentric pitch rings inside the well
-      for (var g = 1; g <= 3; g++) {
-        ctx.beginPath();
-        ctx.arc(cx, cy, innerR * (0.28 + g * 0.19), 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(176,141,76,0.12)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-      }
-
-      // Draw continuous light-cast sigil line (start circle -> strokes -> end crossbar)
-      var pts = state.geom;
-      var visibleCount = Math.max(1, Math.floor(pts.length * state.punchProgress));
-      if (pts.length >= 2) {
-        // Base golden line
-        ctx.beginPath();
-        for (var k = 0; k < visibleCount; k++) {
-          var px = cx + pts[k].nx * innerR;
-          var py = cy + pts[k].ny * innerR;
-          if (k === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.strokeStyle = 'rgba(232, 199, 122, 0.88)';
-        ctx.lineWidth = 3;
-        ctx.lineJoin = 'round';
-        ctx.lineCap = 'round';
-        ctx.shadowColor = 'rgba(232, 199, 122, 0.55)';
-        ctx.shadowBlur = 10;
-        ctx.stroke();
-        ctx.shadowBlur = 0;
-
-        // Active sounding stroke glows ember
-        if (state.activeStep >= 0 && state.activeStep < pts.length && state.activeTimer > 0) {
-          var cur = pts[state.activeStep];
-          var prev = state.activeStep > 0 ? pts[state.activeStep - 1] : null;
-          if (prev) {
-            ctx.beginPath();
-            ctx.moveTo(cx + prev.nx * innerR, cy + prev.ny * innerR);
-            ctx.lineTo(cx + cur.nx * innerR, cy + cur.ny * innerR);
-            ctx.strokeStyle = '#E0662C';
-            ctx.lineWidth = 4.5;
-            ctx.shadowColor = '#E0662C';
-            ctx.shadowBlur = 16;
-            ctx.stroke();
-            ctx.shadowBlur = 0;
-          }
-        }
-
-        // Punched light holes
-        for (var h = 0; h < visibleCount; h++) {
-          var hx = cx + pts[h].nx * innerR;
-          var hy = cy + pts[h].ny * innerR;
-          var isLit = h === state.activeStep && state.activeTimer > 0;
-          ctx.beginPath();
-          ctx.arc(hx, hy, isLit ? 6.5 : 4.2, 0, Math.PI * 2);
-          ctx.fillStyle = isLit ? '#fff5d6' : '#E8C77A';
-          ctx.fill();
-        }
-
-        // Start small circle
-        var p0 = pts[0];
-        ctx.beginPath();
-        ctx.arc(cx + p0.nx * innerR, cy + p0.ny * innerR, 9, 0, Math.PI * 2);
-        ctx.strokeStyle = '#E8C77A';
-        ctx.lineWidth = 2.4;
-        ctx.stroke();
-
-        // End crossbar (when fully punched)
-        if (visibleCount === pts.length && pts.length >= 2) {
-          var pLast = pts[pts.length - 1];
-          var pPrev = pts[pts.length - 2];
-          var ex = cx + pLast.nx * innerR;
-          var ey = cy + pLast.ny * innerR;
-          var dx = ex - (cx + pPrev.nx * innerR);
-          var dy = ey - (cy + pPrev.ny * innerR);
-          var len = Math.hypot(dx, dy) || 1;
-          var nx = -dy / len, ny = dx / len;
-          ctx.beginPath();
-          ctx.moveTo(ex - nx * 11, ey - ny * 11);
-          ctx.lineTo(ex + nx * 11, ey + ny * 11);
-          ctx.strokeStyle = '#E8C77A';
-          ctx.lineWidth = 3;
-          ctx.stroke();
-        }
-      }
-
-      // Small engraved brass plaque BELOW the wheel (never covering the seal!)
-      if (state.isExample || state.burned) {
-        var label = state.burned ? 'BURNED  ·  SEAL ONLY' : 'EXAMPLE SEAL';
-        ctx.fillStyle = '#251a11';
-        drawRoundRect(plaque.cx - 88, plaque.y - 12, 176, 24, 4);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(176,141,76,0.55)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.font = '600 11px Segoe UI, sans-serif';
-        ctx.fillStyle = '#E8C77A';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, plaque.cx, plaque.y);
-      }
-
-      ctx.restore();
-    }
-
-    function drawStripAndComb(strip, comb) {
-      var laneW = strip.w / 15;
-      var tuning = Core.TUNINGS[state.tuning] || Core.TUNINGS.major;
-      var readY = strip.y + strip.h;
-
-      ctx.save();
-
-      // Cream punched paper strip feeding vertically downward across the 15 pitch lanes
-      var sg = ctx.createLinearGradient(strip.x, strip.y, strip.x, strip.y + strip.h);
-      sg.addColorStop(0, '#d8cab0');
-      sg.addColorStop(0.2, '#EFE3C8');
-      sg.addColorStop(0.9, '#e7d8ba');
-      sg.addColorStop(1, '#cbb997');
-      drawRoundRect(strip.x, strip.y, strip.w, strip.h, 4);
-      ctx.fillStyle = sg;
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(42,30,20,0.45)';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      // Vertical pitch-lane guide lines (15 lanes aligned 1-to-1 with comb teeth below)
-      ctx.strokeStyle = 'rgba(42, 30, 20, 0.14)';
-      ctx.lineWidth = 1;
-      for (var c = 1; c < 15; c++) {
-        var lx = strip.x + c * laneW;
-        ctx.beginPath();
-        ctx.moveTo(lx, strip.y);
-        ctx.lineTo(lx, strip.y + strip.h);
-        ctx.stroke();
-      }
-
-      // Punched holes moving downward toward the read line as pos advances
-      var N = Math.max(1, state.data.ringSteps);
-      var rowSpacing = 24;
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(strip.x, strip.y, strip.w, strip.h);
-      ctx.clip();
-
-      for (var rep = -1; rep <= 1; rep++) {
-        for (var k = 0; k < state.data.steps.length; k++) {
-          var stepObj = state.data.steps[k];
-          var rel = (k + rep * N) - state.pos;
-          var hy = readY - 10 - rel * rowSpacing;
-          if (hy < strip.y - 10 || hy > strip.y + strip.h + 10) continue;
-          var hx = strip.x + (stepObj.pin - 0.5) * laneW;
-          var nearRead = Math.abs(hy - (readY - 10)) < 9;
-          ctx.beginPath();
-          ctx.arc(hx, hy, nearRead ? 6.2 : 5, 0, Math.PI * 2);
-          ctx.fillStyle = nearRead ? '#E0662C' : '#24180d';
-          ctx.fill();
-          ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-          ctx.lineWidth = 1;
-          ctx.stroke();
-        }
-      }
-      ctx.restore();
-
-      // Glowing brass Read Line right where paper crosses the exposed comb tips
-      ctx.strokeStyle = '#E8C77A';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.moveTo(strip.x - 6, readY);
-      ctx.lineTo(strip.x + strip.w + 6, readY);
-      ctx.stroke();
-
-      // Opaque Blued / Polished Steel Comb (15 teeth, low-to-high, exposed flexing tips at top!)
-      var baseH = 38;
-      var baseY = comb.y + comb.h - baseH;
-
-      // Solid steel comb bed
-      var bedGrad = ctx.createLinearGradient(comb.x, baseY, comb.x, comb.y + comb.h);
-      bedGrad.addColorStop(0, '#5d6b7a');
-      bedGrad.addColorStop(0.35, '#2b3440');
-      bedGrad.addColorStop(1, '#181e26');
-      drawRoundRect(comb.x, baseY, comb.w, baseH, 4);
-      ctx.fillStyle = bedGrad;
-      ctx.fill();
-      ctx.strokeStyle = '#8fa1b5';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-
-      // 15 individual crisp steel teeth (longer on bass left, shorter on treble right, tips aligned to read line!)
-      for (var t = 0; t < 15; t++) {
-        var flex = state.toothFlex[t];
-        var tx = comb.x + t * laneW + 4;
-        var tw = laneW - 8;
-        var vib = flex > 0 ? Math.sin(state.time * 95) * flex * 3.2 : 0;
-        var tipY = comb.y + 4 + vib;
-        var th = baseY - tipY + 6;
-
-        var tg = ctx.createLinearGradient(tx, tipY, tx + tw, tipY);
-        tg.addColorStop(0, flex > 0.1 ? '#f5cf84' : '#7f92a6');
-        tg.addColorStop(0.35, flex > 0.1 ? '#fff4d6' : '#c9d6e3');
-        tg.addColorStop(0.85, flex > 0.1 ? '#e0662c' : '#3a4654');
-        tg.addColorStop(1, '#1d242d');
-
-        ctx.fillStyle = tg;
-        ctx.fillRect(tx, tipY, tw, th);
-        ctx.strokeStyle = 'rgba(15,20,28,0.85)';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(tx, tipY, tw, th);
-
-        // Note label engraved on steel bed directly below each tooth
-        ctx.font = '600 11px Segoe UI, sans-serif';
-        ctx.fillStyle = flex > 0.1 ? '#E8C77A' : '#c6d1dc';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(tuning.notes[t], comb.x + (t + 0.5) * laneW, baseY + baseH * 0.54);
-      }
-
-      ctx.restore();
-    }
-
-    function drawCrankAssembly(crank, strip) {
-      ctx.save();
-      var cx = crank.cx, cy = crank.cy, R = crank.r;
-
-      // Brass axle shaft visibly connecting the crank hub to the strip roller
-      if (!state.layout.phone) {
-        ctx.fillStyle = '#8c6b32';
-        ctx.fillRect(strip.x + strip.w, strip.y + strip.h - 16, cx - (strip.x + strip.w), 12);
-        ctx.strokeStyle = '#E8C77A';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(strip.x + strip.w, strip.y + strip.h - 16, cx - (strip.x + strip.w), 12);
-      }
-
-      // Meshing brass gears mounted directly on the crank axle
-      drawGear(cx - R * 0.58, cy + R * 0.58, R * 0.42, 12, -state.crankAngle * 1.4, '#8a6830');
-      drawGear(cx, cy, R * 0.62, 16, state.crankAngle, '#b5904b');
-
-      // Solid brass axle boss
-      ctx.beginPath();
-      ctx.arc(cx, cy, R * 0.28, 0, Math.PI * 2);
-      var boss = ctx.createRadialGradient(cx - 5, cy - 5, 2, cx, cy, R * 0.28);
-      boss.addColorStop(0, '#f3da9b');
-      boss.addColorStop(1, '#6f5122');
-      ctx.fillStyle = boss;
-      ctx.fill();
-
-      // Crank arm extending to the large draggable wooden knob
-      var armLen = R * 0.78;
-      var kx = cx + Math.cos(state.crankAngle) * armLen;
-      var ky = cy + Math.sin(state.crankAngle) * armLen;
-
-      ctx.strokeStyle = '#d4b068';
-      ctx.lineWidth = 14;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(kx, ky);
-      ctx.stroke();
-
-      // Large tactile mahogany/brass crank handle knob (easy to grab on desktop & thumb on phone)
-      ctx.beginPath();
-      ctx.arc(kx, ky, 24, 0, Math.PI * 2);
-      var knob = ctx.createRadialGradient(kx - 7, ky - 7, 3, kx, ky, 24);
-      knob.addColorStop(0, '#d8824c');
-      knob.addColorStop(0.65, '#7c3718');
-      knob.addColorStop(1, '#36160a');
-      ctx.fillStyle = knob;
-      ctx.fill();
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = '#E8C77A';
-      ctx.stroke();
-
-      // Subtle engraved caption beneath crank
-      ctx.font = '600 11px Segoe UI, sans-serif';
-      ctx.fillStyle = 'rgba(232, 199, 122, 0.78)';
-      ctx.textAlign = 'center';
-      ctx.fillText('DRAG CRANK', cx, cy + R + 22);
-
-      ctx.restore();
-    }
-
-    // Pointer drag on crank (clockwise = forward, counter-clockwise = backward!)
-    function canvasPoint(e) {
-      var rect = canvas.getBoundingClientRect();
-      return {
-        x: ((e.clientX - rect.left) / rect.width) * canvas.width,
-        y: ((e.clientY - rect.top) / rect.height) * canvas.height
-      };
-    }
-
-    canvas.addEventListener('pointerdown', function (e) {
-      if (!state.layout) return;
-      var pt = canvasPoint(e);
-      var c = state.layout.crank;
-      var d = Math.hypot(pt.x - c.cx, pt.y - c.cy);
-      if (d <= c.r * 1.45) {
-        if (cb.onInteract) cb.onInteract();
-        state.dragging = true;
-        state.playing = false;
-        state.lastDragAngle = Math.atan2(pt.y - c.cy, pt.x - c.cx);
-        canvas.classList.add('dragging');
-        canvas.setPointerCapture(e.pointerId);
-        if (cb.onPlayChange) cb.onPlayChange(false);
-      }
+    // strip track, then the comb whose tips reach under it, then the rails over both
+    box(c, 48, TRACK_Y - 62, 904, 124, 6, '#050302');
+    if (sample) sampleStrip(c, sample);
+    comb(c, f, flex, mode, time);
+    [TRACK_Y - 66, TRACK_Y + 58].forEach(function (y) {
+      c.fillStyle = 'rgba(0,0,0,.5)'; c.fillRect(48, y + 6, 904, 8);
+      box(c, 46, y, 908, 8, 3, down(c, y, y + 8, ['#f1d593', '#6b5128']));
     });
 
-    canvas.addEventListener('pointermove', function (e) {
-      if (!state.dragging || !state.layout) return;
-      var pt = canvasPoint(e);
-      var c = state.layout.crank;
-      var a = Math.atan2(pt.y - c.cy, pt.x - c.cx);
-      var da = a - state.lastDragAngle;
-      if (da > Math.PI) da -= Math.PI * 2;
-      if (da < -Math.PI) da += Math.PI * 2;
-      state.lastDragAngle = a;
-      advancePos(da / 0.78);
+    // gear train: crank to gears and, where there is room, round to the strip rollers
+    lay.rods.forEach(function (r) { rod(c, r[0], r[1], r[2], r[3], f); });
+    lay.gears.forEach(function (q, j) { gear(c, q[0], q[1], q[2], angle * (j ? -2.4 : 2), f); });
+    roller(c, 56, angle);
+    roller(c, 940, angle);
+  }
+
+  /* ---------- candle ---------- */
+  // warm light falling on whatever is already drawn, fading with distance from the flame
+  function light(c, f) {
+    c.save();
+    box(c, 22, 22, lay.W - 44, lay.H - 52, 30);
+    c.clip();
+    var x = LIGHT.x, y = LIGHT.y + 30;
+    var g = c.createRadialGradient(x, y, 10, x, y, 1250);
+    g.addColorStop(0, 'rgba(255,190,100,' + 0.36 * f + ')');
+    g.addColorStop(0.16, 'rgba(255,162,70,' + 0.22 * f + ')');
+    g.addColorStop(0.36, 'rgba(235,125,48,' + 0.1 * f + ')');
+    g.addColorStop(0.62, 'rgba(120,60,20,0)');
+    g.addColorStop(1, 'rgba(0,0,0,.22)');
+    c.fillStyle = g; c.fillRect(0, 0, lay.W, lay.H);
+    // the spill: a long pool of light thrown from the niche across the wheel and the strip
+    var dx = lay.spill.x - x, dy = lay.spill.y - y, len = Math.hypot(dx, dy);
+    c.translate(x, y); c.rotate(Math.atan2(dy, dx)); c.scale(1, 0.4);
+    var s = c.createRadialGradient(len * 0.6, 0, 20, len * 0.6, 0, len * 0.75);
+    s.addColorStop(0, 'rgba(255,184,92,' + 0.24 * f + ')');
+    s.addColorStop(0.55, 'rgba(255,156,62,' + 0.12 * f + ')');
+    s.addColorStop(1, 'rgba(255,140,50,0)');
+    c.fillStyle = s; c.fillRect(-len, -len * 2.5, len * 3, len * 5);
+    c.restore();
+  }
+
+  function flame(c, x, y, w, h, sway, fill) {
+    c.beginPath();
+    c.moveTo(x, y);
+    c.bezierCurveTo(x - w, y - h * 0.08, x - w * 0.75, y - h * 0.45, x + sway, y - h);
+    c.bezierCurveTo(x + w * 0.45, y - h * 0.55, x + w, y - h * 0.12, x, y);
+    c.fillStyle = fill; c.fill();
+  }
+
+  function candle(c, f, time) {
+    var x = LIGHT.x, base = LIGHT.y + 140, top = LIGHT.y + 46, r = 29;
+    c.save();
+    c.translate(x, LIGHT.y); c.scale(lay.candle, lay.candle); c.translate(-x, -LIGHT.y);
+    // holder: a footed brass dish with a finger ring, lit from straight above
+    oval(c, x, base + 12, 66, 24, 'rgba(0,0,0,.6)');
+    ring(c, x + 52, base + 2, 13, brass(c, x, base, 60, f), 8);
+    oval(c, x, base + 9, 55, 19, '#4a3719');
+    oval(c, x, base + 2, 55, 19, brass(c, x, base, 55, f));
+    oval(c, x, base, 43, 13, '#8a6c36');
+    // wax pillar
+    c.beginPath();
+    c.moveTo(x - r, top); c.lineTo(x - r, base - 4);
+    c.ellipse(x, base - 4, r, 10, 0, Math.PI, 0, true);
+    c.lineTo(x + r, top); c.closePath();
+    c.fillStyle = across(c, x - r, x + r, ['#8d744d', '#e9d6ab', '#d8c092', '#7a6442']); c.fill();
+    var sheen = down(c, top, top + 70, ['rgba(255,170,80,.7)', 'rgba(255,170,80,0)']);
+    c.fillStyle = sheen; c.fill();
+    oval(c, x, top, r, 10, '#f6e3b8');
+    oval(c, x, top + 1, r - 7, 6, '#e7b86f');
+    // two runs of wax
+    [[-19, 34, 5], [13, 56, 6]].forEach(function (d) {
+      box(c, x + d[0] - d[2], top + 4, d[2] * 2, d[1], d[2], '#ecd6a8');
+      disc(c, x + d[0] - 1.5, top + d[1], 2, '#fff6dc');
+    });
+    c.strokeStyle = '#24140a'; c.lineWidth = 3.5; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(x, top); c.quadraticCurveTo(x - 1, top - 9, x + 3, top - 15); c.stroke();
+    // flame in layers
+    var fy = top - 9, sway = Math.sin(time * 5.3) * (f - 1) * 60, h = 82 * f;
+    c.save(); c.globalCompositeOperation = 'lighter';
+    var halo = c.createRadialGradient(x, fy - 30, 2, x, fy - 30, 100);
+    halo.addColorStop(0, 'rgba(255,184,90,' + 0.45 * f + ')'); halo.addColorStop(1, 'rgba(255,140,50,0)');
+    disc(c, x, fy - 30, 100, halo);
+    c.restore();
+    flame(c, x, fy, 25, h, sway, down(c, fy, fy - h, ['#c9461a', '#ff9a3c', 'rgba(255,150,60,0)']));
+    flame(c, x, fy - 3, 17, h * 0.72, sway * 0.7, down(c, fy, fy - h * 0.72, ['#ffb648', '#ffe08f', 'rgba(255,220,130,.35)']));
+    flame(c, x, fy - 5, 9, h * 0.42, sway * 0.4, '#fff8e0');
+    oval(c, x, fy - 3, 6, 4, 'rgba(96,130,230,.75)');
+    c.restore();
+  }
+
+  // where the flame sits on the canvas, for the rays it throws through the holes
+  function flamePoint() { return { x: LIGHT.x, y: LIGHT.y + 14 * lay.candle }; }
+
+  /* ---------- letter wheel ---------- */
+  function polar(r, a) { return { x: G.cx + r * Math.cos(a), y: G.cy + r * Math.sin(a) }; }
+  function letterAngle(i) { return i / 21 * TAU - Math.PI / 2; }
+  function pinAngle(p) { return p / 15 * TAU - Math.PI / 2; }
+  function rimPos(i, view) {
+    var v = view || REST, p = polar(LETTER_R, letterAngle(i));
+    return { x: G.cx + (p.x - G.cx) * v.s, y: v.cy + (p.y - G.cy) * v.s };
+  }
+  function letterSize() { return Math.min(52, legible(44, 16)); }
+
+  // a brass pointer that leaves its letter, sweeps round inside the ring and drops onto its pin
+  function pointer(c, p, strength, hot) {
+    var a0 = letterAngle(SS.CONSONANTS.indexOf(p.letter));
+    var da = ((pinAngle(p.pin) - a0) % TAU + TAU * 1.5) % TAU - Math.PI;
+    var pts = [], i, t, e;
+    for (i = 0; i <= 40; i++) {
+      t = i / 40 * strength; e = t * t * (3 - 2 * t);
+      pts.push(polar(lerp(280, PIN_R + 17, t), a0 + da * e));
+    }
+    c.lineCap = 'round'; c.lineJoin = 'round';
+    path(c, pts); c.strokeStyle = 'rgba(0,0,0,.8)'; c.lineWidth = hot ? 12 : 8; c.stroke();
+    c.strokeStyle = hot ? '#ff9a4a' : '#e8c77a'; c.lineWidth = hot ? 6 : 3.5; c.stroke();
+    var end = pts[pts.length - 1];
+    disc(c, end.x, end.y, hot ? 8 : 5.5, hot ? '#ffd9a0' : '#e8c77a');
+  }
+
+  // At rest: a finished seal on its own punched ring, marked as the example.
+  function exampleSeal(c, pins, f) {
+    var pts = SS.sealPoints(pins), k = 256 / (G.rOut + 26), i;
+    var outer = G.rOut + 24, inner = G.rIn - 22;
+    c.save();
+    c.translate(G.cx, G.cy); c.scale(k, k); c.translate(-G.cx, -G.cy);
+    var plate = c.createRadialGradient(G.cx + 120, G.cy - 120, 40, G.cx, G.cy, outer);
+    plate.addColorStop(0, '#5a421f'); plate.addColorStop(1, '#2a1c0c');
+    disc(c, G.cx, G.cy, outer, plate);
+    for (i = 0; i < 15; i++) ring(c, G.cx, G.cy, G.rIn + i / 14 * (G.rOut - G.rIn), 'rgba(232,199,122,.13)', 1.5);
+    ring(c, G.cx, G.cy, outer - 4, brass(c, G.cx, G.cy, outer, f), 9);
+    disc(c, G.cx, G.cy, inner, '#140e0a');
+    ring(c, G.cx, G.cy, inner, brass(c, G.cx, G.cy, inner, f), 7);
+
+    seal(c, pts, pins.length, 'rgba(10,5,2,.85)', 19);
+    seal(c, pts, pins.length, '#f6d993', 9, '#ff9a3c');
+
+    c.save(); c.globalCompositeOperation = 'lighter';
+    pts.forEach(function (p) { holeLight(c, p, 0.42 * f); });
+    c.restore();
+    pts.forEach(function (p, j) {
+      disc(c, p.x, p.y, 15, '#160c05');
+      ring(c, p.x, p.y, 15, '#ffe6ac', 4.5);
+      disc(c, p.x, p.y, 6, '#fff1c8');
+      if (j === 0) ring(c, p.x, p.y, 27, '#f6d993', 5);
     });
 
-    function endDrag() {
-      state.dragging = false;
-      canvas.classList.remove('dragging');
+    disc(c, G.cx, G.cy, 68, brass(c, G.cx, G.cy, 68, f));
+    ring(c, G.cx, G.cy, 58, 'rgba(45,29,10,.6)', 2);
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillStyle = '#1c1208'; c.font = '40px ' + SERIF;
+    c.fillText('example', G.cx, G.cy - 2);
+    c.restore();
+  }
+
+  // pins: array of { letter, pin, drop (0..1) }. active: index being punched.
+  // ghost: pins of the example seal shown at rest. view: scale and centre while words are read.
+  function wheel(c, f, alpha, pins, active, ghost, view) {
+    if (alpha <= 0) return;
+    var v = view || REST;
+    c.save(); c.globalAlpha = alpha;
+    c.translate(G.cx, v.cy); c.scale(v.s, v.s); c.translate(-G.cx, -G.cy);
+    var s = away(G.cx, G.cy, 24);
+    disc(c, G.cx + s.x, G.cy + s.y + 4, WHEEL_R, 'rgba(0,0,0,.55)');
+    disc(c, G.cx, G.cy + 14, WHEEL_R, '#4a3719');
+    disc(c, G.cx, G.cy, WHEEL_R, brass(c, G.cx, G.cy, WHEEL_R, f));
+    disc(c, G.cx, G.cy, 272, '#140e0a');
+    ring(c, G.cx, G.cy, 339, 'rgba(40,26,10,.55)', 2);
+    ring(c, G.cx, G.cy, 279, 'rgba(40,26,10,.55)', 2);
+
+    var used = {}, hotLetter = null;
+    pins.forEach(function (p, j) { if (p.drop > 0) { used[p.letter] = true; if (j === active) hotLetter = p.letter; } });
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    var size = letterSize();
+    c.font = '700 ' + size + 'px ' + SANS;
+    for (var i = 0; i < 21; i++) {
+      var q = polar(LETTER_R, letterAngle(i)), L = SS.CONSONANTS[i];
+      if (used[L]) {
+        disc(c, q.x, q.y, 33, '#1b120a');
+        ring(c, q.x, q.y, 33, L === hotLetter ? '#ff9a4a' : '#f1d593', 4);
+        c.fillStyle = '#ffedbd';
+      } else c.fillStyle = pins.length ? 'rgba(34,22,10,.34)' : '#1c1208';
+      c.fillText(L, q.x, q.y + 2);
     }
-    canvas.addEventListener('pointerup', endDrag);
-    canvas.addEventListener('pointercancel', endDrag);
 
-    // Export standalone 1200x1200 crisp Seal PNG (zero intention words!)
-    function exportSealPngDataUrl() {
-      var off = document.createElement('canvas');
-      off.width = 1200;
-      off.height = 1200;
-      var c = off.getContext('2d');
-      c.fillStyle = '#0B0807';
-      c.fillRect(0, 0, 1200, 1200);
+    // at rest the pins and note names give the whole face to the example seal
+    if (ghost) { exampleSeal(c, ghost, f); c.restore(); return; }
 
-      var cx = 600, cy = 600, R = 480;
-      c.beginPath();
-      c.arc(cx, cy, R, 0, Math.PI * 2);
-      c.strokeStyle = '#B08D4C';
-      c.lineWidth = 4;
-      c.stroke();
+    pins.forEach(function (p, j) { if (p.drop > 0 && j !== active) pointer(c, p, p.drop, false); });
+    if (pins[active] && pins[active].drop > 0) pointer(c, pins[active], pins[active].drop, true);
 
-      c.beginPath();
-      c.arc(cx, cy, R - 26, 0, Math.PI * 2);
-      c.strokeStyle = 'rgba(176,141,76,0.35)';
-      c.lineWidth = 1.5;
-      c.stroke();
-
-      var pts = state.geom;
-      var innerR = R - 54;
-      if (pts.length >= 2) {
-        c.beginPath();
-        for (var i = 0; i < pts.length; i++) {
-          var x = cx + pts[i].nx * innerR;
-          var y = cy + pts[i].ny * innerR;
-          if (i === 0) c.moveTo(x, y);
-          else c.lineTo(x, y);
-        }
-        c.strokeStyle = '#E8C77A';
-        c.lineWidth = 9;
-        c.lineCap = 'round';
-        c.lineJoin = 'round';
-        c.stroke();
-
-        for (var j = 0; j < pts.length; j++) {
-          c.beginPath();
-          c.arc(cx + pts[j].nx * innerR, cy + pts[j].ny * innerR, 12, 0, Math.PI * 2);
-          c.fillStyle = '#fff3d1';
-          c.fill();
-        }
-        // Start circle
-        c.beginPath();
-        c.arc(cx + pts[0].nx * innerR, cy + pts[0].ny * innerR, 24, 0, Math.PI * 2);
-        c.strokeStyle = '#E8C77A';
-        c.lineWidth = 6;
-        c.stroke();
-        // End crossbar
-        var pL = pts[pts.length - 1], pP = pts[pts.length - 2];
-        var ex = cx + pL.nx * innerR, ey = cy + pL.ny * innerR;
-        var dx = ex - (cx + pP.nx * innerR), dy = ey - (cy + pP.ny * innerR);
-        var len = Math.hypot(dx, dy) || 1;
-        var nx = -dy / len, ny = dx / len;
-        c.beginPath();
-        c.moveTo(ex - nx * 28, ey - ny * 28);
-        c.lineTo(ex + nx * 28, ey + ny * 28);
-        c.strokeStyle = '#E8C77A';
-        c.lineWidth = 8;
-        c.stroke();
+    var all = (SS.draw.unit || 1) > 0.5, labelSize = legible(20, all ? 11 : 13);
+    for (var n = 0; n < 15; n++) {
+      var k = polar(PIN_R, pinAngle(n)), t = polar(LABEL_R, pinAngle(n));
+      disc(c, k.x, k.y, 13, '#050302');
+      ring(c, k.x, k.y, 14, '#b08d4c', 2.5);
+      if (all || n % 7 === 0) {
+        c.fillStyle = n % 7 === 0 ? '#f1d593' : '#b9a98b';
+        c.font = '700 ' + labelSize + 'px ' + SANS;
+        c.fillText(SS.noteName(n, 'major'), t.x, t.y);
       }
-      return off.toDataURL('image/png');
     }
+    pins.forEach(function (p) {
+      if (p.drop <= 0) return;
+      var k = polar(PIN_R, pinAngle(p.pin)), lift = (1 - out(p.drop)) * 60, sh = away(k.x, k.y, 8);
+      disc(c, k.x + sh.x, k.y + sh.y, 12, 'rgba(0,0,0,.5)');
+      disc(c, k.x, k.y - lift, 15, brass(c, k.x, k.y - lift, 15, f));
+      disc(c, k.x + 4, k.y - lift - 4, 4, '#fff0c4');
+    });
+    disc(c, G.cx + s.x * 0.3, G.cy + s.y * 0.3, 46, 'rgba(0,0,0,.6)');
+    disc(c, G.cx, G.cy, 46, brass(c, G.cx, G.cy, 46, f));
+    disc(c, G.cx, G.cy, 9, '#22160a');
+    c.restore();
+  }
 
-    var lastTs = performance.now();
-    function loop(ts) {
-      var dt = Math.min(0.05, (ts - lastTs) / 1000);
-      lastTs = ts;
-      render(dt);
-      requestAnimationFrame(loop);
+  /* ---------- paper strip and ring ----------
+     curl returns a mapping from (step, pin) to the ring's plane while the strip curls (e: 0 flat, 1 ring). */
+  function curl(e, n) {
+    var len = lerp(FLAT, Math.PI * 4 * RM, e), k = e * Math.PI * 4 / len;
+    var dy = lerp(12, (G.rOut - G.rIn) / 14, e);
+    function centre(a) {
+      return k < 1e-6 ? { x: a, y: 0 } : { x: Math.sin(k * a) / k, y: (1 - Math.cos(k * a)) / k };
     }
-    requestAnimationFrame(loop);
-
-    return {
-      setIntention: function (data, isExample) {
-        state.data = data;
-        state.isExample = Boolean(isExample);
-        state.burned = false;
-        state.pos = 0;
-        state.activeStep = -1;
-        state.punchProgress = 0;
-        recomputeGeometry();
-      },
-      setTuning: function (t) { state.tuning = t; },
-      setBpm: function (b) { state.bpm = b; },
-      setPlaying: function (p) { state.playing = Boolean(p); },
-      isPlaying: function () { return state.playing; },
-      stepBy: function (delta) { advancePos(delta); },
-      markBurned: function () {
-        state.burned = true;
-        state.isExample = false;
-        state.burnFlash = 1.0;
-        // Strip raw words & letters from machine memory; keep only pin numbers & ring geometry
-        state.data = {
-          raw: '',
-          chars: [],
-          survivors: [],
-          steps: state.data.steps.map(function (s) { return { step: s.step, letter: '', number: s.number, pin: s.pin }; }),
-          ringSteps: state.data.ringSteps,
-          hasRest: state.data.hasRest,
-          valid: state.data.valid
-        };
-      },
-      getState: function () { return state; },
-      exportSealPngDataUrl: exportSealPngDataUrl
+    var half = len / n / 2, minx = 1e9, maxx = -1e9, miny = 1e9, maxy = -1e9;
+    for (var i = 0; i <= 80; i++) {
+      var p = centre(-half + len * i / 80);
+      minx = Math.min(minx, p.x); maxx = Math.max(maxx, p.x); miny = Math.min(miny, p.y); maxy = Math.max(maxy, p.y);
+    }
+    // shrink a little mid-curl so the half-wound strip stays on the table
+    var fit = Math.min(1, lerp(FLAT, 560, Math.sin(Math.PI * clamp(e))) / Math.max(maxx - minx, maxy - miny));
+    var mx = (minx + maxx) / 2, my = (miny + maxy) / 2;
+    return function (step, pin) {
+      var a = step / n * len, q = centre(a), o = (pin - 7) * dy;
+      var x = q.x + o * Math.sin(k * a), y = q.y - o * Math.cos(k * a);
+      return { x: G.cx + (x - mx) * fit, y: G.cy + (y - my) * fit };
     };
   }
 
-  global.SingingSigilMachine = { createMachine: createMachine };
-})(window);
+  // the strip rises out of its track as it curls
+  function place(p, e) { return { x: p.x, y: lerp(TRACK_Y, G.cy, e) + (p.y - G.cy) * lerp(SQUASH, 1, e) }; }
+  function flatHole(step, pin, n) { return place(curl(0, n)(step, pin), 0); }
+
+  function paper(c, f, e, n, pins, punched, opts) {
+    var map = curl(e, n), S = 240, i, s;
+    var top = [], bottom = [];
+    for (i = 0; i <= S; i++) {
+      s = -0.5 + n * i / S;
+      top.push(map(s, 15.8)); bottom.push(map(s, -1.8));
+    }
+    var outline = top.concat(bottom.reverse());
+    c.save();
+    c.globalAlpha = opts.alpha === undefined ? 1 : opts.alpha;
+    c.translate((opts.dx || 0) + G.cx, (opts.dy || 0) + lerp(TRACK_Y, G.cy, e));
+    c.scale(1, lerp(SQUASH, 1, e));
+    c.translate(-G.cx, -G.cy);
+    var sh = away(G.cx, G.cy, 24);
+    c.save(); c.translate(sh.x, sh.y); path(c, outline); c.fillStyle = 'rgba(0,0,0,.5)'; c.fill(); c.restore();
+    var g = c.createRadialGradient(LIGHT.x, LIGHT.y, 40, LIGHT.x, LIGHT.y, 1200);
+    g.addColorStop(0, '#fff3d6'); g.addColorStop(0.55, '#ebdcbc'); g.addColorStop(1, '#bfa983');
+    path(c, outline); c.fillStyle = g; c.fill();
+    if (opts.dim) { c.fillStyle = 'rgba(20,11,5,' + 0.9 * opts.dim + ')'; c.fill(); }
+    c.strokeStyle = 'rgba(90,64,34,.2)'; c.lineWidth = 1;
+    for (var line = 0; line < 15; line++) {
+      var pts = [];
+      for (i = 0; i <= S; i++) pts.push(map(-0.5 + n * i / S, line));
+      path(c, pts); c.stroke();
+    }
+    var holes = [];
+    for (i = 0; i < punched; i++) {
+      var h = map(i, pins[i]);
+      holes.push(place(h, e));
+      disc(c, h.x, h.y, 10, '#120b07');
+      c.strokeStyle = 'rgba(255,248,225,.75)'; c.lineWidth = 2;
+      c.beginPath(); c.arc(h.x, h.y, 10.5, 0.1, Math.PI * 0.9); c.stroke();
+    }
+    c.restore();
+    return holes;
+  }
+
+  function punchTool(c, f, x, y, press) {
+    var lift = 90 - 90 * press;
+    oval(c, x + 8, y + 6, 15, 9, 'rgba(0,0,0,' + 0.4 * press + ')');
+    c.fillStyle = brass(c, x, y - lift - 60, 40, f);
+    c.fillRect(x - 9, y - lift - 90, 18, 82);
+    disc(c, x, y - lift - 92, 22, brass(c, x, y - lift - 92, 22, f));
+    c.fillStyle = '#3a2a14'; c.fillRect(x - 6, y - lift - 9, 12, 9);
+  }
+
+  /* ---------- seal ---------- */
+  // progress: how many strokes are drawn, fractional while being traced.
+  function seal(c, pts, progress, color, width, glow) {
+    var parts = SS.sealParts(pts);
+    c.save();
+    c.lineCap = 'round'; c.lineJoin = 'round'; c.strokeStyle = color; c.lineWidth = width;
+    if (glow) { c.shadowColor = glow; c.shadowBlur = 12; }
+    c.beginPath(); c.arc(parts.circle.x, parts.circle.y, parts.circle.r, 0, TAU); c.stroke();
+    c.beginPath(); c.moveTo(parts.line[0].x, parts.line[0].y);
+    for (var i = 1; i < parts.line.length; i++) {
+      var t = clamp(progress - (i - 1));
+      if (t <= 0) break;
+      var a = parts.line[i - 1], b = parts.line[i];
+      c.lineTo(lerp(a.x, b.x, t), lerp(a.y, b.y, t));
+    }
+    c.stroke();
+    if (progress >= parts.line.length - 1) { path(c, parts.bar); c.stroke(); }
+    c.restore();
+  }
+
+  // lit: { segment index or 'start': strength 0..1 }
+  function litStrokes(c, pts, lit) {
+    var parts = SS.sealParts(pts);
+    c.save(); c.lineCap = 'round'; c.shadowColor = '#ff8a3c';
+    Object.keys(lit).forEach(function (key) {
+      var v = lit[key];
+      c.globalAlpha = v; c.shadowBlur = 14 * v; c.strokeStyle = '#e0662c'; c.lineWidth = 9;
+      if (key === 'start') { c.beginPath(); c.arc(parts.circle.x, parts.circle.y, parts.circle.r, 0, TAU); c.stroke(); }
+      else if (key === 'end') { path(c, parts.bar); c.stroke(); }
+      else { var i = +key; path(c, [parts.line[i], parts.line[i + 1]]); c.stroke(); }
+    });
+    c.restore();
+  }
+
+  function holeLight(c, h, v) {
+    var g = c.createRadialGradient(h.x, h.y, 1, h.x, h.y, 46);
+    g.addColorStop(0, 'rgba(255,246,214,' + v + ')');
+    g.addColorStop(0.2, 'rgba(255,190,96,' + 0.75 * v + ')');
+    g.addColorStop(1, 'rgba(255,140,50,0)');
+    c.fillStyle = g; c.fillRect(h.x - 46, h.y - 46, 92, 92);
+  }
+
+  // a thin shaft of candlelight from the flame to one hole
+  function ray(c, h, v) {
+    if (v <= 0) return;
+    var p = flamePoint(), dx = h.x - p.x, dy = h.y - p.y, l = Math.hypot(dx, dy) || 1;
+    var nx = -dy / l * 13, ny = dx / l * 13;
+    var g = c.createLinearGradient(p.x, p.y, h.x, h.y);
+    g.addColorStop(0, 'rgba(255,190,100,0)'); g.addColorStop(1, 'rgba(255,208,130,' + 0.3 * v + ')');
+    c.beginPath(); c.moveTo(p.x, p.y); c.lineTo(h.x + nx, h.y + ny); c.lineTo(h.x - nx, h.y - ny); c.closePath();
+    c.fillStyle = g; c.fill();
+  }
+
+  function bead(c, pt, alpha) {
+    c.save(); c.globalAlpha = alpha; c.shadowColor = '#ffb560'; c.shadowBlur = 12;
+    disc(c, pt.x, pt.y, 11, '#ffe6ac');
+    c.restore();
+  }
+
+  /* ---------- comb: one piece of steel, slotted into fifteen tines ---------- */
+  function toothX(i) { return 80 + i * 60; }
+  // where each tine leaves the base: low notes start low (long), high notes start high (short)
+  function rootY(i) { return lerp(1052, 976, i / 14); }
+
+  function comb(c, f, flex, mode, time) {
+    c.save();
+    var bend = [], i;
+    for (i = 0; i < 15; i++) bend[i] = (flex[i] || 0) * Math.sin(time * 62 + i) * 11;
+    function outline(dx, dy) {
+      c.beginPath();
+      c.moveTo(48 + dx, BASE_Y + dy);
+      c.lineTo(48 + dx, rootY(0) + dy);
+      for (var k = 0; k < 15; k++) {
+        var x = toothX(k) + dx, y = rootY(k) + dy, tx = x + bend[k], tip = TIP_Y + dy;
+        c.lineTo(x - 22, y);
+        c.lineTo(tx - 19, tip + 12);
+        c.quadraticCurveTo(tx - 19, tip, tx, tip);
+        c.quadraticCurveTo(tx + 19, tip, tx + 19, tip + 12);
+        c.lineTo(x + 22, y);
+      }
+      c.lineTo(952 + dx, rootY(14) + dy);
+      c.lineTo(952 + dx, BASE_Y + dy);
+      c.closePath();
+    }
+    outline(7, 10); c.fillStyle = 'rgba(0,0,0,.6)'; c.fill();
+    outline(0, 6); c.fillStyle = '#3d403f'; c.fill();
+    outline(0, 0);
+    c.fillStyle = down(c, TIP_Y, BASE_Y, ['#d5d6d0', '#a3a6a2', '#777a77', '#565957']); c.fill();
+    c.strokeStyle = 'rgba(255,246,224,.55)'; c.lineWidth = 1.5; c.stroke();
+
+    // a polished ridge along each tine, hot while it sounds
+    c.lineCap = 'round';
+    for (i = 0; i < 15; i++) {
+      var v = flex[i] || 0;
+      c.strokeStyle = v > 0.05 ? 'rgba(255,214,128,' + (0.35 + 0.65 * v) + ')' : 'rgba(255,252,240,.5)';
+      c.lineWidth = v > 0.05 ? 12 : 7;
+      path(c, [{ x: toothX(i) - 6 + bend[i], y: TIP_Y + 16 }, { x: toothX(i) - 6, y: rootY(i) }]); c.stroke();
+    }
+
+    // note names engraved on the base
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    var size = Math.min(34, legible(22, 12));
+    c.font = '700 ' + size + 'px ' + SANS;
+    for (i = 0; i < 15; i++) {
+      var name = SS.noteName(i, mode), text = i % 7 === 0 ? name : name.slice(0, -1);
+      if ((flex[i] || 0) > 0.05) oval(c, toothX(i), 1081, 26, 22, 'rgba(255,205,110,' + flex[i] + ')');
+      c.fillStyle = 'rgba(255,255,255,.35)'; c.fillText(text, toothX(i), 1083);
+      c.fillStyle = '#14100b'; c.fillText(text, toothX(i), 1081);
+    }
+    c.restore();
+  }
+
+  /* ---------- crank: always solid; at rest until there is a strip to turn ---------- */
+  function crank(c, f, angle, enabled) {
+    var x = CRANK.x, y = CRANK.y, r = CRANK.r, i, a, sh = away(x, y, 22);
+    c.save();
+    disc(c, x + sh.x, y + sh.y, r + 3, 'rgba(0,0,0,.6)');
+    disc(c, x, y + 13, r, '#4a3719');
+    disc(c, x, y, r, brass(c, x, y, r, f));
+    disc(c, x, y, r - 15, brass(c, x, y, -(r - 15), f));
+    c.strokeStyle = 'rgba(45,29,10,.75)'; c.lineWidth = 4;
+    for (i = 0; i < 36; i++) {
+      a = i / 36 * TAU + angle;
+      path(c, [{ x: x + (r - 12) * Math.cos(a), y: y + (r - 12) * Math.sin(a) }, { x: x + (r - 3) * Math.cos(a), y: y + (r - 3) * Math.sin(a) }]); c.stroke();
+    }
+    var kx = x + CRANK.arm * Math.cos(angle), ky = y + CRANK.arm * Math.sin(angle);
+    var nx = -Math.sin(angle), ny = Math.cos(angle);
+    function arm(dx, dy, fill) {
+      c.beginPath();
+      c.moveTo(x + nx * 23 + dx, y + ny * 23 + dy);
+      c.lineTo(kx + nx * 15 + dx, ky + ny * 15 + dy);
+      c.arc(kx + dx, ky + dy, 15, angle + Math.PI / 2, angle - Math.PI / 2, true);
+      c.lineTo(x - nx * 23 + dx, y - ny * 23 + dy);
+      c.arc(x + dx, y + dy, 23, angle - Math.PI / 2, angle + Math.PI / 2, true);
+      c.closePath(); c.fillStyle = fill; c.fill();
+    }
+    arm(sh.x * 0.8, sh.y * 0.8, 'rgba(0,0,0,.45)');
+    arm(0, 7, '#4a3719');
+    arm(0, 0, brass(c, x, y, r, f));
+    c.strokeStyle = 'rgba(255,240,196,.65)'; c.lineWidth = 2.5; c.lineCap = 'round';
+    path(c, [{ x: x + nx * 8, y: y + ny * 8 }, { x: kx + nx * 5, y: ky + ny * 5 }]); c.stroke();
+    disc(c, x, y, 17, brass(c, x, y, -17, f));
+    disc(c, x, y, 6, '#22160a');
+    // turned wooden knob, standing up from the arm
+    var R = CRANK.knob, lift = 18;
+    disc(c, kx + sh.x * 0.6, ky + sh.y * 0.6, R, 'rgba(0,0,0,.45)');
+    disc(c, kx, ky, R * 0.86, '#2b1209');
+    c.strokeStyle = '#4e2412'; c.lineWidth = R * 1.55; path(c, [{ x: kx, y: ky }, { x: kx, y: ky - lift }]); c.stroke();
+    var lit = away(kx, ky, 13);
+    var wood = c.createRadialGradient(kx - lit.x, ky - lift - lit.y, 3, kx, ky - lift, R);
+    wood.addColorStop(0, '#d68a55'); wood.addColorStop(0.5, '#93491f'); wood.addColorStop(1, '#4a2010');
+    disc(c, kx, ky - lift, R, wood);
+    c.strokeStyle = 'rgba(52,20,6,.5)'; c.lineWidth = 2;
+    [11, 21].forEach(function (g) { c.beginPath(); c.ellipse(kx + 3, ky - lift + 2, g, g * 0.82, 0.5, 0, TAU); c.stroke(); });
+    disc(c, kx, ky - lift, 6, brass(c, kx, ky - lift, 6, f));
+    if (enabled) {
+      // a small engraved arrow says which way the song runs forwards
+      var q = r - 31;
+      c.strokeStyle = '#3a2a14'; c.lineWidth = 5;
+      c.beginPath(); c.arc(x, y, q, 2.2, 3.9); c.stroke();
+      var ex = x + q * Math.cos(3.9), ey = y + q * Math.sin(3.9);
+      path(c, [{ x: ex - 12, y: ey + 1 }, { x: ex, y: ey }, { x: ex - 1, y: ey + 13 }]); c.stroke();
+    }
+    c.restore();
+  }
+
+  SS.draw = {
+    unit: 1, SERIF: SERIF, SANS: SANS, REST: REST,
+    setLayout: setLayout, letterSize: letterSize,
+    clamp: clamp, lerp: lerp, out: out, inout: inout, box: box,
+    bed: bed, light: light, candle: candle, wheel: wheel, rimPos: rimPos, paper: paper, curl: curl,
+    flatHole: flatHole, punchTool: punchTool,
+    seal: seal, litStrokes: litStrokes, holeLight: holeLight, ray: ray, bead: bead, crank: crank
+  };
+  setLayout(true);
+})();

@@ -1,115 +1,158 @@
-/* The Singing Sigil — Web Audio metallic music-box tine synthesizer & mechanical punch clunk. */
-(function (global) {
+/* All sound is synthesised here. The same pluck serves the live comb and the saved WAV. */
+(function () {
   'use strict';
+  var live = null, bus = null;
+  var AC = window.AudioContext || window.webkitAudioContext;
+  var OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
 
-  var ctx = null;
-  var master = null;
-
-  function ensureContext() {
-    if (!ctx) {
-      var AC = global.AudioContext || global.webkitAudioContext;
-      if (!AC) return null;
-      ctx = new AC();
-      master = ctx.createGain();
-      master.gain.value = 0.65;
-      master.connect(ctx.destination);
+  function noiseBuffer(ac, seconds, decay) {
+    var n = Math.max(1, Math.floor(ac.sampleRate * seconds));
+    var buf = ac.createBuffer(1, n, ac.sampleRate);
+    var d = buf.getChannelData(0), seed = 7;
+    for (var i = 0; i < n; i++) {
+      seed = (seed * 16807) % 2147483647;
+      d[i] = (seed / 1073741823.5 - 1) * Math.pow(1 - i / n, decay);
     }
-    if (ctx.state === 'suspended') {
-      ctx.resume().catch(function () {});
+    return buf;
+  }
+
+  // A small wooden box: dry signal plus a short synthetic reflection.
+  function chain(ac) {
+    var input = ac.createGain(), master = ac.createGain(), wet = ac.createGain();
+    var room = ac.createConvolver(), comp = ac.createDynamicsCompressor();
+    room.buffer = noiseBuffer(ac, 0.9, 3.5);
+    wet.gain.value = 0.16;
+    master.gain.value = 0.75;
+    input.connect(master);
+    input.connect(room); room.connect(wet); wet.connect(master);
+    master.connect(comp); comp.connect(ac.destination);
+    return input;
+  }
+
+  function partial(ac, out, type, freq, when, level, decay) {
+    var o = ac.createOscillator(), g = ac.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.exponentialRampToValueAtTime(level, when + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + decay);
+    o.connect(g); g.connect(out);
+    o.start(when); o.stop(when + decay + 0.02);
+  }
+
+  function pluck(ac, out, midi, when) {
+    var f = 440 * Math.pow(2, (midi - 69) / 12);
+    partial(ac, out, 'sine', f, when, 0.34, 2.4);
+    partial(ac, out, 'sine', f * 2.003, when, 0.05, 1.1);
+    partial(ac, out, 'sine', f * 6.27, when, 0.07, 0.16);
+  }
+
+  function ready() {
+    if (!AC) return false;
+    try {
+      if (!live) { live = new AC(); bus = chain(live); }
+      if (live.state === 'suspended' && live.resume) {
+        var p = live.resume();
+        if (p && p.catch) p.catch(function () {});
+      }
+      return true;
+    } catch (_) {
+      return false;
     }
-    return ctx;
   }
 
-  /** Synthesizes a single steel music-box tine pluck (fundamental + bell overtones). */
-  function playNote(freq, velocity) {
-    var c = ensureContext();
-    if (!c) return;
-    var now = c.currentTime;
-    var v = Math.max(0.15, Math.min(1, velocity || 0.8));
-
-    var out = c.createGain();
-    out.gain.setValueAtTime(0.0001, now);
-    out.gain.linearRampToValueAtTime(0.42 * v, now + 0.004);
-    out.gain.exponentialRampToValueAtTime(0.0008, now + 2.0);
-    out.connect(master);
-
-    // Fundamental
-    var o1 = c.createOscillator();
-    o1.type = 'sine';
-    o1.frequency.setValueAtTime(freq, now);
-    o1.connect(out);
-    o1.start(now);
-    o1.stop(now + 2.05);
-
-    // Harmonic 2x (warm brass body)
-    var g2 = c.createGain();
-    g2.gain.setValueAtTime(0.16 * v, now);
-    g2.gain.exponentialRampToValueAtTime(0.0005, now + 0.75);
-    var o2 = c.createOscillator();
-    o2.type = 'sine';
-    o2.frequency.setValueAtTime(freq * 2.0, now);
-    o2.connect(g2);
-    g2.connect(master);
-    o2.start(now);
-    o2.stop(now + 0.8);
-
-    // Metallic tine ping (~2.756x inharmonic cantilever mode)
-    var g3 = c.createGain();
-    g3.gain.setValueAtTime(0.12 * v, now);
-    g3.gain.exponentialRampToValueAtTime(0.0004, now + 0.24);
-    var o3 = c.createOscillator();
-    o3.type = 'triangle';
-    o3.frequency.setValueAtTime(freq * 2.756, now);
-    o3.connect(g3);
-    g3.connect(master);
-    o3.start(now);
-    o3.stop(now + 0.26);
+  function note(midi, delay) {
+    if (!ready()) return;
+    try { pluck(live, bus, midi, live.currentTime + 0.005 + (delay || 0)); } catch (_) {}
   }
 
-  /** Synthesizes a tactile paper-punch clunk during the punching animation. */
-  function playPunch() {
-    var c = ensureContext();
-    if (!c) return;
-    var now = c.currentTime;
-    var o = c.createOscillator();
-    var g = c.createGain();
-    o.type = 'triangle';
-    o.frequency.setValueAtTime(210, now);
-    o.frequency.exponentialRampToValueAtTime(68, now + 0.055);
-    g.gain.setValueAtTime(0.28, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
-    o.connect(g);
-    g.connect(master);
-    o.start(now);
-    o.stop(now + 0.065);
+  function clunk(level) {
+    if (!ready()) return;
+    try {
+      var t = live.currentTime + 0.005, k = level || 1;
+      var src = live.createBufferSource(), lp = live.createBiquadFilter(), g = live.createGain();
+      src.buffer = noiseBuffer(live, 0.07, 2);
+      lp.type = 'lowpass'; lp.frequency.value = 1400;
+      g.gain.value = 0.5 * k;
+      src.connect(lp); lp.connect(g); g.connect(bus); src.start(t);
+      partial(live, bus, 'triangle', 92, t, 0.35 * k, 0.13);
+    } catch (_) {}
   }
 
-  /** Soft ember crackle when burning the intention slip. */
-  function playBurn() {
-    var c = ensureContext();
-    if (!c) return;
-    var dur = 0.9;
-    var buf = c.createBuffer(1, Math.floor(c.sampleRate * dur), c.sampleRate);
-    var d = buf.getChannelData(0);
-    for (var i = 0; i < d.length; i++) {
-      var env = Math.sin((i / d.length) * Math.PI);
-      d[i] = (Math.random() * 2 - 1) * env * 0.22;
+  function encodeWav(samples, rate) {
+    var view = new DataView(new ArrayBuffer(44 + samples.length * 2));
+    function str(at, s) { for (var i = 0; i < s.length; i++) view.setUint8(at + i, s.charCodeAt(i)); }
+    str(0, 'RIFF'); view.setUint32(4, 36 + samples.length * 2, true); str(8, 'WAVE');
+    str(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    str(36, 'data'); view.setUint32(40, samples.length * 2, true);
+    for (var i = 0; i < samples.length; i++) {
+      var s = Math.max(-1, Math.min(1, samples[i]));
+      view.setInt16(44 + i * 2, s < 0 ? s * 32768 : s * 32767, true);
     }
-    var src = c.createBufferSource();
-    src.buffer = buf;
-    var flt = c.createBiquadFilter();
-    flt.type = 'bandpass';
-    flt.frequency.value = 1400;
-    flt.Q.value = 1.4;
-    src.connect(flt);
-    flt.connect(master);
-    src.start();
+    return new Blob([view], { type: 'audio/wav' });
   }
 
-  global.SingingSigilAudio = {
-    ensureContext: ensureContext,
-    playNote: playNote,
-    playPunch: playPunch,
-    playBurn: playBurn
-  };
-})(window);
+  // Pure-JS PCM fallback if OfflineAudioContext is unavailable or blocked.
+  function renderWavFallback(midis, stepSeconds) {
+    var rate = 44100, passes = 2;
+    var totalSec = midis.length * passes * stepSeconds + 2.4;
+    var numSamples = Math.ceil(totalSec * rate);
+    var mix = new Float32Array(numSamples);
+    var twoPi = Math.PI * 2;
+    for (var p = 0; p < passes; p++) {
+      for (var idx = 0; idx < midis.length; idx++) {
+        var m = midis[idx];
+        if (m === null) continue;
+        var f = 440 * Math.pow(2, (m - 69) / 12);
+        var start = Math.floor((0.05 + (p * midis.length + idx) * stepSeconds) * rate);
+        var dur = Math.floor(2.2 * rate);
+        for (var i = 0; i < dur && start + i < numSamples; i++) {
+          var t = i / rate;
+          var atk = t < 0.004 ? t / 0.004 : 1;
+          var s = Math.sin(twoPi * f * t) * Math.exp(-t * 2.5) * 0.34 +
+                  Math.sin(twoPi * f * 2.003 * t) * Math.exp(-t * 5.0) * 0.05 +
+                  Math.sin(twoPi * f * 6.27 * t) * Math.exp(-t * 24.0) * 0.07;
+          mix[start + i] += s * atk;
+        }
+      }
+    }
+    var peak = 0.001;
+    for (var k = 0; k < numSamples; k++) { var a = Math.abs(mix[k]); if (a > peak) peak = a; }
+    var gain = peak > 0.9 ? 0.9 / peak : 1;
+    for (var j = 0; j < numSamples; j++) mix[j] *= gain;
+    return Promise.resolve(encodeWav(mix, rate));
+  }
+
+  function renderWav(midis, stepSeconds) {
+    if (!OAC) return renderWavFallback(midis, stepSeconds);
+    try {
+      var rate = 44100, passes = 2;
+      var length = midis.length * passes * stepSeconds + 3;
+      var ac = new OAC(1, Math.ceil(length * rate), rate), out = chain(ac);
+      for (var p = 0; p < passes; p++) {
+        midis.forEach(function (m, i) {
+          if (m !== null) pluck(ac, out, m, 0.05 + (p * midis.length + i) * stepSeconds);
+        });
+      }
+      return new Promise(function (resolve) {
+        var settled = false;
+        function finish(buf) {
+          if (settled) return;
+          settled = true;
+          resolve(encodeWav(buf.getChannelData(0), rate));
+        }
+        ac.oncomplete = function (e) { finish(e.renderedBuffer); };
+        var r = ac.startRendering();
+        if (r && r.then) {
+          r.then(finish, function () {
+            if (!settled) { settled = true; renderWavFallback(midis, stepSeconds).then(resolve); }
+          });
+        }
+      });
+    } catch (_) {
+      return renderWavFallback(midis, stepSeconds);
+    }
+  }
+
+  SS.audio = { ready: ready, note: note, clunk: clunk, renderWav: renderWav };
+})();
